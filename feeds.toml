@@ -11,6 +11,15 @@
 # xun-pmgr-bringup and xun-clustered-mpidr. Both were read from the reference SoC layer and
 # neither is SM7675-specific. If an SM6225 layer is published, add it back here as
 # name = "sm6225", kind = "soc", and move the series line back - see board.toml patch_series.
+#
+# schema_version = 2 needs a soc_source all the same, because the profile loader merges an arch, a
+# soc, an os and a device layer. The entry below is that layer, kept in this repository under
+# socs/sm6225: a soc.toml and nothing else. It applies no patches, so the build is unchanged by it.
+
+[[source]]
+name = "sm6225"
+kind = "soc"
+local = "socs/sm6225"
 
 [[source]]
 name = "IOStorageFamily"

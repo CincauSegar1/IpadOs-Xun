@@ -3,9 +3,19 @@
 # Prepared with the tablet under Android (TrebleDroid GSI, android-devinfo 2026-10-21). Nothing has been observed through
 # UniXNU on a TB128FU yet. The memory banks, [userdata] and every SoC address were read from the running device tree.
 
+# The board is schema_version 2: UniXNU merges an arch layer, a soc layer, an OS profile and this
+# file, in that order, and only a schema 2 board reads the OS profile at all. Without it the loader
+# never called profiles.load, so [board] os_profile named a profile nothing consumed, the XNU
+# source stayed on the framework's Darwin 23 pin, and no arch or os patch was ever applied - which
+# is what a RELEASE reference build failed on when it reached osfmk/arm64/status.c.
+schema_version = 2
+
 [board]
 name = "xun"
 soc = "SM6225"
+# feeds.toml points this name at socs/sm6225 in this repository. The published equivalent does not
+# exist; see soc.toml there for what the layer would carry if it ever did.
+soc_source = "sm6225"
 # iPadOS 27.2.1 (24B156) on the iPad (9th generation) restore image, iPad12,1 / J181AP.
 # The earlier line of this board was iPadOS 17.7.11 (21H461) on the iPad7,1 image, inherited
 # from UniXNU-sheng; it is replaced here, not kept beside this one. profiles/os/... in the
@@ -13,6 +23,20 @@ soc = "SM6225"
 os_profile = "ipados-27.2.1-24B156"
 description = "Xiaomi Redmi Pad SE 11\" (xun)"
 kit = "xun"
+
+# Values the OS profile supplies that this board must not inherit.
+#
+# The profile's prelink regression policy bounds the unresolved references of a startup baseline it
+# was qualified against, and its own header pins the kernelcache digest of that baseline. Ours is
+# 24B156 and the policy file is not in the framework checkout, so the loader would read a path that
+# does not exist and compare a digest that cannot match. The gaps this board leaves are recorded in
+# kernel.json by --allow-missing, which is what bring-up needs; a policy to regress against comes
+# once a first baseline exists.
+#
+# The profile's early_security_init is an address inside its own kernelcache and is deliberately
+# not inherited: [kernel.prelink] below sets it empty, and merge lets the board win.
+[os_overrides."ipados-27.2.1-24B156"]
+remove = ["kernel.prelink.regression_policy"]
 
 [components]
 include = ["ArmDTPlatform", "ArmCpu", "GopFramebuffer", "SoftwareAES", "AppleKeyStoreState", "XnuPrelink", "DarwinBoot"]
@@ -100,7 +124,7 @@ defconfig = "xun_defconfig"
 #
 #   arch     64 patches  UniXNU/profiles/arch/arm64e/patches/xnu/series
 #   os        4 patches  profiles/os/ipados-27.2.1-24B156/patches/xnu/series
-#   device    7 patches  patches/xnu-27/series                          (this repository)
+#   device    8 patches  patches/xnu-27/series                          (this repository)
 #
 # There is no soc: line. muYu's fourth layer is UniXNU-sm7675-common, and the SM6225 equivalent
 # named in feeds.toml has no published repository (the URL returns 404). Rather than leave a

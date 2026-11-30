@@ -204,7 +204,10 @@ jobs:
           # is the expensive member of this run; the actions/cache step above is what keeps it from
           # being re-read on every push. KernelCache is 21 MB by comparison.
           python3 unixnu ipsw fetch KernelCache OS -D ../IpadOS-Xun
-          cp ../IpadOS-Xun/package/xnu-patches/native-smp-type-clusters.patch patches/xnu/
+          # No cp of package/xnu-patches/native-smp-type-clusters.patch into patches/xnu/ any more.
+          # That directory fed the schema 1 patch loop in build-xnu-4k-baseline.sh; a schema 2 board
+          # writes UNIXNU_PATCH_LIST instead and applies the ordered series, so the patch is now one
+          # line of patches/xnu-27/series and the loop never runs.
           python3 unixnu defconfig xun_defconfig -D ../IpadOS-Xun
           python3 ../IpadOS-Xun/scripts/make-xun-data-seed.py --output out/xun-data.dbr --device ../IpadOS-Xun --unixnu . --config auto
           # unixnu build kernel runs a bootstrap pass first (XNU_BOOTSTRAP=1) and only needs the

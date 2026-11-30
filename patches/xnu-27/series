@@ -16,7 +16,7 @@
 # SM6225 layer is published, board.toml can move soc: back into patch_series and these two can
 # be dropped - they apply the same change.
 #
-# Seven patches, and what each one is for on THIS board:
+# Eight patches, and what each one is for on THIS board:
 #
 #   xun-console-clear        No UART in the XNU closure for SM6225, so the panel is the only
 #                            output there is. DarwinBoot leaves its handoff text on it in a
@@ -49,6 +49,14 @@
 #   xun-clustered-mpidr      The four Cortex-A73 cores report MPIDR 0x100..0x103. start.s turns
 #                            MPIDR into a CPU number with a 0xFF mask unless HAS_CLUSTER, which
 #                            would fold those four onto the A53 numbers. Uses the 0xFFFF mask.
+#   native-smp-type-clusters The second cluster only exists if MAX_CPU_CLUSTERS is 2 and
+#                            __ARM_AMP__ is set for BCM2837, and only then does the Edge scheduler
+#                            give the A73 and A53 cores a processor set each. The patch was carried
+#                            in package/xnu-patches/ and copied into the framework's patches/xnu/
+#                            by the CI step, which the schema 1 patch loop read. The board is
+#                            schema_version 2 now, that loop does not run, and an ordered series is
+#                            the only thing applied - so it is a line here, in its original order
+#                            after the MPIDR change it depends on.
 
 xun-console-clear.patch
 xun-source-storage-start.patch
@@ -57,3 +65,4 @@ offline-no-iortc-wait.patch
 darwin27-missing-syscalls.patch
 xun-pmgr-bringup.patch
 xun-clustered-mpidr.patch
+native-smp-type-clusters.patch

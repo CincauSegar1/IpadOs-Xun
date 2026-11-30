@@ -229,6 +229,25 @@ def main():
     else:
         ok.append('no soc: layer named; the SoC changes are device patches')
 
+    # schema_version 2 is what makes the loader read the OS profile: it merges arch, soc, os and
+    # device. A schema 1 board silently ignores all of it, so the XNU source stays on the framework
+    # pin and no arch patch is applied - the failure appears much later, as a compiler error in a
+    # file that has nothing to do with the real mistake. Check the shape a schema 2 board needs.
+    # schema_version sits at the top of the file, before any table, so it is read directly.
+    schema_match = re.search(r'^schema_version\s*=\s*(\S+)\s*$', board, re.M)
+    schema = schema_match.group(1) if schema_match else '1'
+    if schema.strip() != '2':
+        blocking.append(f'board.toml schema_version is {schema.strip()}, not 2: the OS profile '
+                        'would be ignored and no arch/os patch applied')
+    else:
+        soc_source = toml_value(board, 'board', 'soc_source')
+        if not soc_source:
+            blocking.append('schema_version 2 needs [board] soc_source')
+        elif not (ROOT / 'socs' / soc_source.strip().strip('"') / 'soc.toml').is_file():
+            blocking.append(f'[board] soc_source {soc_source} has no socs/<name>/soc.toml here')
+        else:
+            ok.append(f'schema_version 2, soc layer socs/{soc_source.strip().strip(chr(34))}')
+
     for line in ok:
         print(f'  ok      {line}')
     for line in pending:

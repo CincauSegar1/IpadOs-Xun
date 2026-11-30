@@ -1,0 +1,19 @@
+# The SM6225 layer this board names in [board] soc_source.
+#
+# UniXNU-sheng and UniXNU-muyu reach their SoC through a published UniXNU-<soc>-common repository.
+# There is no SM6225 equivalent: github.com/UniXNU/UniXNU-sm6225-common returns 404, checked
+# 2026-11-26 and again 2026-11-30. A schema_version = 2 board still needs a soc_source, because the
+# profile loader merges an arch, a soc, an os and a device layer and refuses to guess one.
+#
+# So this directory is that layer, kept here rather than fetched. It carries no patch series and no
+# profiles: the two changes a real SM6225 layer would hold - the PMGR bring-up and the clustered
+# MPIDR read - are device patches in patches/xnu-27/, where they have lived since the board was
+# written, and neither names an SM7675 register. [kernel] patch_series lists arch, os and device
+# only, so nothing here reaches the XNU source.
+#
+# When a layer is published, replace [board] soc_source and feeds.toml with the repository and move
+# those two patches to a soc: series line.
+
+["soc"]
+name = "sm6225"
+description = "Qualcomm SM6225 (bengal), as used by the Xiaomi Redmi Pad SE 11\" (xun)"
