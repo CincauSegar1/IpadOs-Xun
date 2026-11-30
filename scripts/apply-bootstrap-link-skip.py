@@ -109,7 +109,16 @@ endif
 SCRIPT_MARKER = '# --- IpadOS-Xun: hand BOOTSTRAP to make ---'
 SCRIPT_OLD = '  CFLAGS_EXTRA="$EXTRA_CFLAGS" "${EXTRA_MAKE_ARGS[@]}"'
 SCRIPT_NEW = '  CFLAGS_EXTRA="$EXTRA_CFLAGS" "${EXTRA_MAKE_ARGS[@]}" BOOTSTRAP="$BOOTSTRAP"'
+# export, not a bare assignment, and this is the part that made the first three attempts fail.
+# The top-level make runs `build: build_all_bootstrap`, and makedefs/MakeInc.top expands that into
+# one sub-make per build configuration, invoked from TOP_LEVEL_EACH_BUILD_CONFIG_BOOTSTRAP_template
+# with an explicit list of variables - CURRENT_KERNEL_CONFIG, OBJROOT, TARGET and friends - that
+# does not include BOOTSTRAP, and without -e. A `BOOTSTRAP=1` on the command line therefore reaches
+# the top-level make and stops there; makedefs/MakeInc.kernel, which is read by the sub-make in the
+# objdir, always saw it unset and kept the do_build_kernel prerequisite. Only an exported variable
+# survives into that sub-make.
 BOOTSTRAP_ASSIGNMENT = 'BOOTSTRAP=${XNU_BOOTSTRAP:-0}'
+BOOTSTRAP_EXPORTED = 'export BOOTSTRAP'
 
 # The clone of .cache/xnu-work: once it exists, makedefs/MakeInc.kernel can be patched. Line 34 is
 # the same in this script and in unixnu/patches.py, which may create the tree first.
@@ -122,6 +131,10 @@ HOOK_NEW = (
     HOOK_MARKER + '\n'
     '# Patches makedefs/MakeInc.kernel so the bootstrap pass compiles every object and skips the link\n'
     '# it cannot make, and hands BOOTSTRAP to make. Idempotent; a no-op once both edits are in place.\n'
+    '# The echo is not decoration: this runs inside `unixnu build kernel`, whose stdout goes to a log\n'
+    '# file that is only tailed on failure, so otherwise there is no way to tell a skipped hook from\n'
+    '# one that ran.\n'
+    'echo "build-xnu-4k-baseline: BOOTSTRAP=$BOOTSTRAP IPADOS_XUN_BOOTSTRAP_FIX=${IPADOS_XUN_BOOTSTRAP_FIX:-unset}"\n'
     'if [ -n "${IPADOS_XUN_BOOTSTRAP_FIX:-}" ]; then\n'
     '  python3 "$IPADOS_XUN_BOOTSTRAP_FIX" "$ROOT" || exit 1\n'
     'fi\n'
@@ -184,6 +197,10 @@ def patch_build_script(tree):
               f'would never be true.', file=sys.stderr)
         raise SystemExit(1)
     text = text.replace(SCRIPT_OLD, SCRIPT_NEW, 1)
+    if BOOTSTRAP_EXPORTED not in text:
+        text = text.replace(BOOTSTRAP_ASSIGNMENT,
+                            f'{BOOTSTRAP_ASSIGNMENT}\n# Needed by the per-configuration sub-make that reads makedefs/MakeInc.kernel.\n'
+                            f'{BOOTSTRAP_EXPORTED}', 1)
     # The note goes above the assignment, not above the make line: that line runs across several
     # backslash continuations, so a "#" after its arguments would comment out the rest of it, and
     # nothing may be prepended to the file because line 1 is the shebang.
