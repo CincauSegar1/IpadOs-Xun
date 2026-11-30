@@ -9,6 +9,11 @@
 #include <machine/machine_routines.h>
 #include <arm/thread.h>
 #include <vm/vm_map.h>
+// vm_map_reference() at line 82 is declared in vm_map_xnu.h, not vm_map.h: the header keeps it
+// behind XNU_KERNEL_PRIVATE, which the kernel build passes. Without the include the call compiled
+// as an implicit declaration and the -Werror build stopped on it. vm_map_read_user() and
+// vm_map_deallocate(), used either side of it, are declared where they already were.
+#include <vm/vm_map_xnu.h>
 #include <ipc/ipc_space.h>
 #include <ipc/ipc_port.h>
 #include <string.h>
