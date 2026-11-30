@@ -247,43 +247,37 @@ for target in targets:
 # HMAC-SHA256 of __TEXT_EXEC,__text under a one-byte zero key. It demands exactly one 32-byte
 # LC_SEGMENT_64 __fips_hmacs section, because the source provider in corecrypto-2023 defines one
 # (FIPSPOST_PRECALC_HMAC_VARIABLE). This board bootstraps crypto from the prelinked collection
-# instead (CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"), so the kernel links without that provider,
-# and the -no_dead_strip_inits_and_terms link keeps no unreferenced data either. Add the field the
-# contract describes: a __fips_hmacs section, in the segment that carries the kernel header, holding
-# 32 bytes of zero. patch_entry_header then overwrites it with the real digest, exactly as it does
-# for the field the source provider would have emitted.
+# instead (CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"), so the kernel links without that provider and
+# carries no field - the same shape as Apple's own com.apple.kernel, whose POST value lives in
+# com.apple.kec.corecrypto. Make the step seal a field only when the kernel has one.
 
 OLD_SEAL_CHECK = """        seals = [s for s in self.native.sections if s['name'] == '__fips_hmacs']
         if len(seals) != 1 or seals[0]['size'] != 32:
             raise ValueError('Expected one 32-byte corecrypto HMAC field')"""
 
-NEW_SEAL_CHECK = """        seals = [s for s in self.native.sections if s['name'] == '__fips_hmacs']
+NEW_SEAL_CHECK = """        # IpadOS-Xun: a kernel without the source corecrypto provider carries no __fips_hmacs
+        # section at all. Apple's own com.apple.kernel is like that: the field that authenticates
+        # the prelinked __text lives in com.apple.kec.corecrypto and seal_components reseals it.
+        # Seal only a field the kernel really has, and check just its size.
+        seals = [s for s in self.native.sections if s['name'] == '__fips_hmacs']
+        if len(seals) == 1 and seals[0]['size'] != 32:
+            raise ValueError('Expected one 32-byte corecrypto HMAC field')
         if not seals:
-            # IpadOS-Xun: this kernel does not carry the source corecrypto provider, so the linker
-            # emitted no __fips_hmacs section. Grow one inside the header segment, which the emitter
-            # relocates as a whole, and let the digest below seal it like any other POST field.
-            seals = [self.add_post_hmac_field()]
-        if len(seals) != 1 or seals[0]['size'] != 32:
-            raise ValueError('Expected one 32-byte corecrypto HMAC field')"""
+            seals = [{'absent': True}]"""
 
-OLD_SEAL_HELPER = """    def seal_components(self):"""
+OLD_SEAL_WRITE = """        seal_at = self.layout.translate(seals[0]['va']) - self.cache.base
+        self.data[seal_at:seal_at+32] = digest
+        self.report['corecrypto_hmac_sha256'] = digest.hex()"""
 
-NEW_SEAL_HELPER = """    def add_post_hmac_field(self):
-        # Append a zeroed 32-byte __fips_hmacs section past the header segment's contents.
-        header = next(s for s in self.native.segments if s['fileoff'] == 0 and s['size'])
-        begin = align(header['va'] + header['size'])
-        section = {'segment': header['name'], 'name': '__fips_hmacs', 'va': begin, 'size': 32}
-        header['size'] = align(begin + 32) - header['va']
-        # The zeroes stay in the file: the segment is copied as bytes(filesize).
-        header['filesize'] = header['size']
-        self.native.sections.append(section)
-        at = header['fileoff'] + header['size']
-        if at > len(self.native.data):
-            self.native.data.extend(bytes(at - len(self.native.data)))
-        self.report['synthesized_fips_hmac_field'] = hex(section['va'])
-        return section
-
-    def seal_components(self):"""
+NEW_SEAL_WRITE = """        self.report['corecrypto_hmac_sha256'] = digest.hex()
+        if seals[0].get('absent'):
+            # No field to write: the digest is only reported. corecrypto's own copy is resealed by
+            # seal_components, which is where this collection keeps the kernel POST value.
+            self.report['corecrypto_hmac_field'] = 'absent'
+            return
+        seal_at = self.layout.translate(seals[0]['va']) - self.cache.base
+        self.data[seal_at:seal_at+32] = digest
+        self.report['corecrypto_hmac_field'] = hex(seals[0]['va'])"""
 
 for target in others:
     if not target.is_file():
@@ -294,12 +288,10 @@ for target in others:
         src = src.replace(OLD_SEAL_CHECK, NEW_SEAL_CHECK, 1)
         changed = True
         print(f'debug-patch-layout: POST HMAC synthesis patched in {target}')
-    # Drop every copy first, so re-running on an already patched file keeps exactly one helper.
-    stripped = src.replace(NEW_SEAL_HELPER, OLD_SEAL_HELPER)
-    if stripped != src or OLD_SEAL_HELPER in src:
-        src = stripped.replace(OLD_SEAL_HELPER, NEW_SEAL_HELPER, 1)
+    if OLD_SEAL_WRITE in src:
+        src = src.replace(OLD_SEAL_WRITE, NEW_SEAL_WRITE, 1)
         changed = True
-        print(f'debug-patch-layout: POST HMAC helper added to {target}')
+        print(f'debug-patch-layout: POST HMAC write patched in {target}')
     if changed:
         target.write_text(src)
         print(f'debug-patch-layout: saved changes to {target}')
