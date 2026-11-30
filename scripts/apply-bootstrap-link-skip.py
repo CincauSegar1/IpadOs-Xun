@@ -120,8 +120,10 @@ SCRIPT_NEW = '  CFLAGS_EXTRA="$EXTRA_CFLAGS" "${EXTRA_MAKE_ARGS[@]}" BOOTSTRAP="
 BOOTSTRAP_ASSIGNMENT = 'BOOTSTRAP=${XNU_BOOTSTRAP:-0}'
 BOOTSTRAP_EXPORTED = 'export BOOTSTRAP'
 
-# The clone of .cache/xnu-work: once it exists, makedefs/MakeInc.kernel can be patched. Line 34 is
-# the same in this script and in unixnu/patches.py, which may create the tree first.
+# The clone of .cache/xnu-work: once it exists, makedefs/MakeInc.kernel can be patched. `unixnu
+# build kernel` runs `unixnu/patches.py` first and that has already cloned the tree by the time this
+# script starts, so the clone block below usually does nothing; it is kept because the script also
+# runs standalone. Line 34 is the same in this script and in patches.py.
 # The clone block ends with `fi` on its own line, and the hook has to sit *after* it: the clone is
 # what creates .cache/xnu-work, so a hook placed before it always reports "XNU tree not created yet".
 CLONE_BLOCK = 'if [ ! -d .cache/xnu-work/.git ]; then\n  git clone --shared refer/xnu .cache/xnu-work\nfi\n'
