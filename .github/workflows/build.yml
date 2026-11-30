@@ -265,9 +265,29 @@ jobs:
           # ... and fileset_segmented.py, which requires a corecrypto POST HMAC field this kernel does
           # not link (crypto bootstraps from the prelinked collection).
           python3 ../IpadOS-Xun/scripts/debug-patch-layout.py kits/XnuPrelink/fileset_segmented.py
-          python3 unixnu build kernel -D ../IpadOS-Xun || { [ -f out/xun/logs/prelink.log ] && tail -n 100 out/xun/logs/prelink.log; exit 1; }
+          # unixnu keeps a sub-build's stdout in its own log and only replays the last thirty lines
+          # on failure, so a run dies with nothing but link errors and no way to tell whether the
+          # hook reached makedefs/MakeInc.kernel or whether the makefile was even read. Those two
+          # logs are the cheapest way to see it; failure below dumps the tail of each as well.
+          for log in kernel-bootstrap kernel; do
+            echo "--- $log.log (head) ---"
+            head -n 15 "out/xun/logs/$log.log" 2>/dev/null || echo '(no log yet)'
+          done
+          python3 unixnu build kernel -D ../IpadOS-Xun || {
+            for log in kernel-bootstrap kernel prelink; do
+              echo "--- $log.log (tail) ---"
+              tail -n 60 "out/xun/logs/$log.log" 2>/dev/null || echo '(no log)'
+            done
+            exit 1
+          }
           # Second pass links the real ShengPlatformPower.cpp against pass-1's kernel.macho instead of FirstPassStub.c.
-          python3 unixnu build kernel -D ../IpadOS-Xun || { [ -f out/xun/logs/prelink.log ] && tail -n 100 out/xun/logs/prelink.log; exit 1; }
+          python3 unixnu build kernel -D ../IpadOS-Xun || {
+            for log in kernel-bootstrap kernel prelink; do
+              echo "--- $log.log (tail) ---"
+              tail -n 60 "out/xun/logs/$log.log" 2>/dev/null || echo '(no log)'
+            done
+            exit 1
+          }
 
       - name: Fetch Trust Caches & Build Payload Volume (payload.img)
         working-directory: UniXNU
