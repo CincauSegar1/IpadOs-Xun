@@ -234,6 +234,15 @@ jobs:
           # line of patches/xnu-27/series and the loop never runs.
           python3 unixnu defconfig xun_defconfig -D ../IpadOS-Xun
           python3 ../IpadOS-Xun/scripts/make-xun-data-seed.py --output out/xun-data.dbr --device ../IpadOS-Xun --unixnu . --config auto
+          # Assemble the tree before patching it. `unixnu build kernel` does this itself, but only
+          # after the steps below have run: tree.assemble() copies scripts/ into
+          # out/<device>/<os>/<device>/tree/scripts/ (unixnu/tree.py, _copy_scripts), and that copy is
+          # the file `unixnu build kernel` actually executes. Patching the checkout at
+          # {unixnu}/scripts/build-xnu-4k-baseline.sh edited a file nobody ran, the hook that should
+          # have patched makedefs/MakeInc.kernel never fired, and the bootstrap pass went on to link
+          # and fail with every KERNEL_EXTRA_ARCHIVES symbol unresolved. Running `unixnu tree` first
+          # makes the copy exist, so apply-bootstrap-link-skip.py patches it too.
+          python3 unixnu tree -D ../IpadOS-Xun
           # unixnu build kernel runs a bootstrap pass first (XNU_BOOTSTRAP=1) and only needs the
           # compile records from it, but on this board that pass cannot link: KERNEL_EXTRA_ARCHIVES
           # is gated on BOOTSTRAP=0 while the defconfig makes the corecrypto/RamBlock/PMGR archives
@@ -245,7 +254,12 @@ jobs:
           # a guard of ours that has to sit next to UniXNU's own build-fileset-release-reference.py:
           # it checks that .cache/xnu-work really carries the native-pac-keys patch before spending
           # twenty minutes compiling a tree that cannot build arm64e.
+          # Both copies: `unixnu build kernel` executes {tree}/scripts/, and tree.assemble() only
+          # re-copies a file whose content differs, so seeding both keeps them identical whether the
+          # tree is assembled again or not.
+          TREE_SCRIPTS=$(ls -d out/*/*/*/tree/scripts 2>/dev/null | head -1)
           cp ../IpadOS-Xun/scripts/build-xun-fileset-reference.py scripts/
+          [ -n "$TREE_SCRIPTS" ] && cp ../IpadOS-Xun/scripts/build-xun-fileset-reference.py "$TREE_SCRIPTS"/
           # Patch fileset_layout.py before building to dynamically relocate __DATA past __LINKEDIT when colliding.
           python3 ../IpadOS-Xun/scripts/debug-patch-layout.py kits/XnuPrelink/fileset_layout.py
           # ... and fileset_segmented.py, which requires a corecrypto POST HMAC field this kernel does

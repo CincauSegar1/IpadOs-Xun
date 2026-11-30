@@ -48,17 +48,25 @@ Two edits, both inside the XNU source tree:
 Where the tree is, and why this runs itself twice
 --------------------------------------------------
 There is no XNU source at the UniXNU root: the drivers build against a checkout at
-`{tree}/.cache/xnu-work`, and that clone is made either by `unixnu/patches.py` or by
-`build-xnu-4k-baseline.sh` line 34, whichever runs first. So on a cold checkout the tree does not
-exist when a CI step would naturally call this script, and the first version of it did exactly that
-and stopped with "no makedefs/MakeInc.kernel".
+`{tree}/.cache/xnu-work`, which `unixnu/patches.py` clones inside `unixnu build kernel` - after every
+CI step that could patch it has already run. So on a cold checkout the tree does not exist when this
+script is called, and nothing would patch `makedefs/MakeInc.kernel`.
 
-The fix is that the second edit (the one to `build-xnu-4k-baseline.sh`, which always exists) also
-inserts a call to this script immediately after the `.cache/xnu-work` clone. The run from CI patches
-the build script and stops; the build script then reaches the clone, finds the tree, and this script
-runs again from inside it, from the UniXNU root, and patches the tree. Every step is idempotent, so
-a warm checkout - where the clone already exists and patches.prepare has run - simply finishes the
-makefile edit on the first pass.
+The fix is in the same edit: `scripts/build-xnu-4k-baseline.sh` is patched to call this script again,
+immediately *after* its `.cache/xnu-work` clone. That placement matters - a hook placed before the
+clone always found no tree and reported "XNU tree not created yet", which is what CI showed while
+the bootstrap pass kept linking. The build script then reaches the clone, finds the tree, and this
+script runs again from inside it and patches the makefile. Every step is idempotent.
+
+There is a second copy of that script, and it is the one that runs. `tree.assemble()`
+(`unixnu/tree.py`, `_copy_scripts`) copies `{unixnu}/scripts/` into
+`out/<device>/<os>/<device>/tree/scripts/`, and `unixnu build kernel` executes
+`{tree}/scripts/build-xnu-4k-baseline.sh` - not the checkout at the root. Patching only the root copy
+edited a file nobody ran, so the hook never even existed in the executed script. This script now
+patches every `out/**/tree/scripts/build-xnu-4k-baseline.sh` it can find as well, which is why CI
+runs `unixnu tree` before calling it: that assembles the copies so they can be patched. A later
+`tree.assemble()` re-copies only files whose content differs, and the root copy is patched too, so
+the two stay identical.
 
 Applied to the UniXNU checkout at build time, not carried here, because UniXNU is checked out fresh
 by CI and a file in this repository would not reach it.
@@ -105,9 +113,12 @@ BOOTSTRAP_ASSIGNMENT = 'BOOTSTRAP=${XNU_BOOTSTRAP:-0}'
 
 # The clone of .cache/xnu-work: once it exists, makedefs/MakeInc.kernel can be patched. Line 34 is
 # the same in this script and in unixnu/patches.py, which may create the tree first.
-CLONE_OLD = 'if [ ! -d .cache/xnu-work/.git ]; then'
-HOOK_MARKER = '# --- IpadOS-Xun: patch the XNU tree as soon as it exists ---'
+# The clone block ends with `fi` on its own line, and the hook has to sit *after* it: the clone is
+# what creates .cache/xnu-work, so a hook placed before it always reports "XNU tree not created yet".
+CLONE_BLOCK = 'if [ ! -d .cache/xnu-work/.git ]; then\n  git clone --shared refer/xnu .cache/xnu-work\nfi\n'
+HOOK_MARKER = '# --- IpadOS-Xun: patch the XNU tree now that it exists ---'
 HOOK_NEW = (
+    CLONE_BLOCK +
     HOOK_MARKER + '\n'
     '# Patches makedefs/MakeInc.kernel so the bootstrap pass compiles every object and skips the link\n'
     '# it cannot make, and hands BOOTSTRAP to make. Idempotent; a no-op once both edits are in place.\n'
@@ -179,11 +190,11 @@ def patch_build_script(tree):
     text = text.replace(BOOTSTRAP_ASSIGNMENT,
                         f'{SCRIPT_MARKER}\n{BOOTSTRAP_ASSIGNMENT}', 1)
     if HOOK_MARKER not in text:
-        if CLONE_OLD not in text:
-            print(f'apply-bootstrap-link-skip: no {CLONE_OLD!r} in {path}; cannot hook the clone.',
-                  file=sys.stderr)
+        if CLONE_BLOCK not in text:
+            print(f'apply-bootstrap-link-skip: no clone block {CLONE_BLOCK!r} in {path}; cannot hook '
+                  f'it.', file=sys.stderr)
             raise SystemExit(1)
-        text = text.replace(CLONE_OLD, HOOK_NEW + CLONE_OLD, 1)
+        text = text.replace(CLONE_BLOCK, HOOK_NEW, 1)
     path.write_text(text)
     print(f'apply-bootstrap-link-skip: patched {path}')
     return 1
@@ -205,14 +216,26 @@ def main(argv):
 
     changed = patch_build_script(uni)
 
-    tree = find_xnu_tree(uni)
-    if tree is None:
+    # tree.assemble() *copies* scripts/ into the assembled tree (unixnu/tree.py, _copy_scripts), and
+    # that copy is what `unixnu build kernel` actually runs. Patching only the checkout at
+    # {unixnu}/scripts/build-xnu-4k-baseline.sh therefore edits a file nobody executes whenever the
+    # tree has already been assembled - the hook then never fires and the bootstrap pass still links.
+    # Both copies are patched here; the tree one only when it exists.
+    # {unixnu}/out/<device>/<os>/<device>/tree, so the copies are two to four levels down.
+    tree_roots = [uni]
+    for script in sorted((uni / 'out').glob('**/tree/scripts/build-xnu-4k-baseline.sh')):
+        changed += patch_build_script(script.parent.parent)
+        tree_roots.append(script.parent.parent)
+
+    trees = [tree for tree in map(find_xnu_tree, tree_roots) if tree]
+    if not trees:
         # Expected on a cold checkout: the clone does not exist yet, and the build script now calls
         # this script again right after making it.
         print('apply-bootstrap-link-skip: XNU tree not created yet; the build script will call '
               'this script again once it is (see the hook above the .cache/xnu-work clone)')
     else:
-        changed += patch_makefile(tree)
+        for tree in dict.fromkeys(trees):
+            changed += patch_makefile(tree)
 
     if not changed:
         print('apply-bootstrap-link-skip: nothing to do')
