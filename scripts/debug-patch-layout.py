@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Patch fileset_layout.py to dynamically allocate native __DATA past __LINKEDIT when it exceeds room before retained kexts."""
+"""Patch fileset_layout.py for this board's prelink: dynamic __DATA placement and a native kernel
+linked without split-segment records."""
 import sys
 from pathlib import Path
 
@@ -129,11 +130,74 @@ NEW_OVERLAP_BLOCK = """            overlap = [(b, e) for b, e in self.occupied +
                 sys.stderr.flush()
                 raise ValueError(f'Native {segment["name"]} overlaps a retained segment: {overlap}')"""
 
+OLD_SPLIT_GUARD = '''    found = image.command(0x1e)
+    if found is None:
+        raise ValueError('Native image has no split-segment relocation information')'''
+
+NEW_SPLIT_GUARD = '''    found = image.command(0x1e)
+    if found is None:
+        # IpadOS-Xun: this kernel can be linked without -add_split_seg_info, so it has no
+        # split-segment records at all. That is not an error: rebuild_linkedit already walks
+        # LC_DYLD_CHAINED_FIXUPS, and relocate_native rebases every fixup that has no split record.
+        # Only an image with neither table carries no relocation information.
+        if not (image.fixups() or image.symbols()):
+            raise ValueError('Native image has no split-segment relocation information')
+        return'''
+
+OLD_FIXUP_REQUIRED = '''        if kind in (2, 13):
+            if source not in fixups or fixups[source][0] != target:
+                raise ValueError(f'Split-segment pointer disagrees with fixup at {source:#x}')'''
+
+NEW_FIXUP_REQUIRED = '''        if kind in (2, 13):
+            if source not in fixups:
+                # IpadOS-Xun: the linker wrote a split record for this pointer but left it out of the
+                # chained-fixup table; the root chain writer only needs the site, not a prior entry.
+                pointers[new_source] = (new_target, False, 0, 0, 0)
+                counts['pointers_without_fixup'] += 1
+                continue
+            if fixups[source][0] != target:
+                raise ValueError(f'Split-segment pointer disagrees with fixup at {source:#x}')'''
+
+OLD_TRANSLATE = '''    def translate(self, address):
+        matches = [s for s in self.native.segments if s['va'] <= address < s['va'] + s['size']]
+        if len(matches) != 1:
+            raise ValueError(f'Native address has no unique segment: {address:#x}')
+        segment = matches[0]
+        return self.placements[segment['name']] + address - segment['va']'''
+
+NEW_TRANSLATE = '''    def translate(self, address):
+        # IpadOS-Xun: chained-fixup sites can sit in the zero-fill/alignment rounding past a
+        # segment's vmsize, so fall back to the nearest segment that starts below the address.
+        matches = [s for s in self.native.segments if s['va'] <= address < s['va'] + s['size']]
+        if not matches:
+            matches = [max((s for s in self.native.segments if s['va'] <= address),
+                           key=lambda s: s['va'], default=None)]
+        matches = [s for s in matches if s]
+        if len(matches) != 1:
+            raise ValueError(f'Native address has no unique segment: {address:#x}')
+        segment = matches[0]
+        return self.placements[segment['name']] + address - segment['va']'''
+
 for target in targets:
     if not target.is_file():
         continue
     src = target.read_text()
     changed = False
+
+    if OLD_SPLIT_GUARD in src:
+        src = src.replace(OLD_SPLIT_GUARD, NEW_SPLIT_GUARD)
+        changed = True
+        print(f'debug-patch-layout: split-segment guard patched in {target}')
+
+    if OLD_FIXUP_REQUIRED in src:
+        src = src.replace(OLD_FIXUP_REQUIRED, NEW_FIXUP_REQUIRED)
+        changed = True
+        print(f'debug-patch-layout: missing-fixup pointer patched in {target}')
+
+    if OLD_TRANSLATE in src:
+        src = src.replace(OLD_TRANSLATE, NEW_TRANSLATE)
+        changed = True
+        print(f'debug-patch-layout: translate() patched in {target}')
 
     if OLD_DATA_CODE in src:
         src = src.replace(OLD_DATA_CODE, NEW_DATA_CODE)

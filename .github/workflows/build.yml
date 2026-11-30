@@ -171,6 +171,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           UNIXNU_UEFI: ${{ github.workspace }}/Mu-Silicium
+          # Prelink replaces com.apple.kernel inside a fileset collection, so the native executable
+          # must carry chained fixups and split-segment records. build-xnu-4k-baseline.sh takes this
+          # switch and passes it to make; without it ld links arm64e with -threaded_starts_section
+          # and no split-segment information at all.
+          XNU_KERNEL_CHAINED_FIXUPS: "1"
           # The XNU source tree does not exist until the build creates .cache/xnu-work, so the fix
           # cannot be applied from here alone: the build script calls the script again right after
           # the clone. This variable is how it finds it.
