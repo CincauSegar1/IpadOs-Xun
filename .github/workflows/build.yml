@@ -29,6 +29,18 @@ jobs:
           path: UniXNU
           submodules: recursive
 
+      # The OS profile this board builds against. A schema_version 2 board resolves
+      # os_profile = "ipados-27.2.1-24B156" into UniXNU/profiles/os/<name>, and that directory is
+      # not in UniXNU yet: it was written for this port - it describes the iPad 9 (t8030) restore
+      # image this board boots, where the framework's 24A446 profile describes an M-series iPad -
+      # and it lives in IpadOS-Xun/profiles. Install it straight after the checkout so every later
+      # step, in every job, sees a complete profile set.
+      - name: Install the 24B156 OS profile into UniXNU
+        run: |
+          test -d IpadOS-Xun/profiles/os/ipados-27.2.1-24B156
+          cp -r IpadOS-Xun/profiles/os/ipados-27.2.1-24B156 UniXNU/profiles/os/
+          ls UniXNU/profiles/os/
+
       - name: Check out Mu-Silicium
         uses: actions/checkout@v4
         with:
@@ -101,6 +113,18 @@ jobs:
           repository: UniXNU/UniXNU
           path: UniXNU
           submodules: recursive
+
+      # The OS profile this board builds against. A schema_version 2 board resolves
+      # os_profile = "ipados-27.2.1-24B156" into UniXNU/profiles/os/<name>, and that directory is
+      # not in UniXNU yet: it was written for this port - it describes the iPad 9 (t8030) restore
+      # image this board boots, where the framework's 24A446 profile describes an M-series iPad -
+      # and it lives in IpadOS-Xun/profiles. Install it straight after the checkout so every later
+      # step, in every job, sees a complete profile set.
+      - name: Install the 24B156 OS profile into UniXNU
+        run: |
+          test -d IpadOS-Xun/profiles/os/ipados-27.2.1-24B156
+          cp -r IpadOS-Xun/profiles/os/ipados-27.2.1-24B156 UniXNU/profiles/os/
+          ls UniXNU/profiles/os/
 
       - name: Check out Mu-Silicium (Font.h for panic screen)
         uses: actions/checkout@v4
@@ -290,6 +314,18 @@ jobs:
           repository: UniXNU/UniXNU
           path: UniXNU
           submodules: recursive
+
+      # The OS profile this board builds against. A schema_version 2 board resolves
+      # os_profile = "ipados-27.2.1-24B156" into UniXNU/profiles/os/<name>, and that directory is
+      # not in UniXNU yet: it was written for this port - it describes the iPad 9 (t8030) restore
+      # image this board boots, where the framework's 24A446 profile describes an M-series iPad -
+      # and it lives in IpadOS-Xun/profiles. Install it straight after the checkout so every later
+      # step, in every job, sees a complete profile set.
+      - name: Install the 24B156 OS profile into UniXNU
+        run: |
+          test -d IpadOS-Xun/profiles/os/ipados-27.2.1-24B156
+          cp -r IpadOS-Xun/profiles/os/ipados-27.2.1-24B156 UniXNU/profiles/os/
+          ls UniXNU/profiles/os/
 
       - name: Check out Mu-Silicium
         uses: actions/checkout@v4

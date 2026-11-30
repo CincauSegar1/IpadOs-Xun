@@ -1,0 +1,16 @@
+# OS patch paths for xnu-12377.121.6, one per line in application order.
+#
+# No Darwin 26 XNU source is published yet, so 24B156 runs on xnu-12377 with the
+# Darwin 26 system calls and KPIs added on top. The patch set is the same one
+# ipados-27.0.1-24A446 uses, because the differences between 24A446 and 24B156 that
+# matter to a kernel build are in the userland and in the restore image, not in the
+# system call surface: 24B156 adds no syscall that 24A446 does not already declare.
+#
+# If a later build does add one, it goes in as its own patch under
+# patches/xnu-12377/ and one line here, not as an edit to an existing patch - a
+# shared patch that quietly grows is how a series stops describing the OS it claims
+# to build.
+arch:../../../patches/xnu-12377/zzz-boot-progress.patch
+arch:../../../patches/xnu-12377/darwin26-syscalls.patch
+arch:../../../patches/xnu-12377/darwin26-kpi.patch
+arch:../../../patches/xnu-12377/darwin26-shared-region.patch
