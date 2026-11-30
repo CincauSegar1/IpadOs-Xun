@@ -1,18 +1,36 @@
 #!/usr/bin/env python3
-"""Patch fileset_layout.py for this board's prelink: dynamic __DATA placement and a native kernel
-linked without split-segment records."""
+"""Patch the XnuPrelink emitter for this board: dynamic __DATA placement, a native kernel linked
+without split-segment records, and a native kernel with no corecrypto POST HMAC field."""
 import sys
 from pathlib import Path
 
 targets = []
-if len(sys.argv) > 1:
-    targets.append(Path(sys.argv[1]))
-else:
-    for p in Path('.').glob('**/fileset_layout.py'):
-        targets.append(p)
+others = []
+for argument in sys.argv[1:]:
+    path = Path(argument)
+    if path.name.startswith('fileset_segmented'):
+        others.append(path)
+    else:
+        targets.append(path)
 
-if not targets:
-    targets = [Path('kits/XnuPrelink/fileset_layout.py')]
+if not targets and not others:
+    targets = list(Path('.').glob('**/fileset_layout.py'))
+    others = list(Path('.').glob('**/fileset_segmented.py'))
+    if not targets and not others:
+        targets = [Path('kits/XnuPrelink/fileset_layout.py')]
+
+# A single-file call patches that file and, next to it, the other table module when it exists.
+if len(targets) + len(others) == 1:
+    given = (targets + others)[0]
+    if given in targets:
+        targets, others = [given], [given.with_name('fileset_segmented.py')]
+    else:
+        targets, others = [given.with_name('fileset_layout.py')], [given]
+
+targets = [path for path in targets if path.is_file()]
+others = [path for path in others if path.is_file()]
+if not targets and not others:
+    raise SystemExit('debug-patch-layout: no fileset_layout.py or fileset_segmented.py to patch')
 
 OLD_DATA_CODE = """        self.reserve('__DATA', self.roots['__DATA']['va'])
         link = self.roots['__LINKEDIT']
@@ -221,6 +239,67 @@ for target in targets:
         changed = True
         print(f'debug-patch-layout: overlap diagnostics patched in {target}')
 
+    if changed:
+        target.write_text(src)
+        print(f'debug-patch-layout: saved changes to {target}')
+
+# fileset_segmented.patch_entry_header fills the corecrypto POST field of the kernel entry: the
+# HMAC-SHA256 of __TEXT_EXEC,__text under a one-byte zero key. It demands exactly one 32-byte
+# LC_SEGMENT_64 __fips_hmacs section, because the source provider in corecrypto-2023 defines one
+# (FIPSPOST_PRECALC_HMAC_VARIABLE). This board bootstraps crypto from the prelinked collection
+# instead (CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"), so the kernel links without that provider,
+# and the -no_dead_strip_inits_and_terms link keeps no unreferenced data either. Add the field the
+# contract describes: a __fips_hmacs section, in the segment that carries the kernel header, holding
+# 32 bytes of zero. patch_entry_header then overwrites it with the real digest, exactly as it does
+# for the field the source provider would have emitted.
+
+OLD_SEAL_CHECK = """        seals = [s for s in self.native.sections if s['name'] == '__fips_hmacs']
+        if len(seals) != 1 or seals[0]['size'] != 32:
+            raise ValueError('Expected one 32-byte corecrypto HMAC field')"""
+
+NEW_SEAL_CHECK = """        seals = [s for s in self.native.sections if s['name'] == '__fips_hmacs']
+        if not seals:
+            # IpadOS-Xun: this kernel does not carry the source corecrypto provider, so the linker
+            # emitted no __fips_hmacs section. Grow one inside the header segment, which the emitter
+            # relocates as a whole, and let the digest below seal it like any other POST field.
+            seals = [self.add_post_hmac_field()]
+        if len(seals) != 1 or seals[0]['size'] != 32:
+            raise ValueError('Expected one 32-byte corecrypto HMAC field')"""
+
+OLD_SEAL_HELPER = """    def seal_components(self):"""
+
+NEW_SEAL_HELPER = """    def add_post_hmac_field(self):
+        # Append a zeroed 32-byte __fips_hmacs section past the header segment's contents.
+        header = next(s for s in self.native.segments if s['fileoff'] == 0 and s['size'])
+        begin = align(header['va'] + header['size'])
+        section = {'segment': header['name'], 'name': '__fips_hmacs', 'va': begin, 'size': 32}
+        header['size'] = align(begin + 32) - header['va']
+        # The zeroes stay in the file: the segment is copied as bytes(filesize).
+        header['filesize'] = header['size']
+        self.native.sections.append(section)
+        at = header['fileoff'] + header['size']
+        if at > len(self.native.data):
+            self.native.data.extend(bytes(at - len(self.native.data)))
+        self.report['synthesized_fips_hmac_field'] = hex(section['va'])
+        return section
+
+    def seal_components(self):"""
+
+for target in others:
+    if not target.is_file():
+        continue
+    src = target.read_text()
+    changed = False
+    if OLD_SEAL_CHECK in src:
+        src = src.replace(OLD_SEAL_CHECK, NEW_SEAL_CHECK, 1)
+        changed = True
+        print(f'debug-patch-layout: POST HMAC synthesis patched in {target}')
+    # Drop every copy first, so re-running on an already patched file keeps exactly one helper.
+    stripped = src.replace(NEW_SEAL_HELPER, OLD_SEAL_HELPER)
+    if stripped != src or OLD_SEAL_HELPER in src:
+        src = stripped.replace(OLD_SEAL_HELPER, NEW_SEAL_HELPER, 1)
+        changed = True
+        print(f'debug-patch-layout: POST HMAC helper added to {target}')
     if changed:
         target.write_text(src)
         print(f'debug-patch-layout: saved changes to {target}')
