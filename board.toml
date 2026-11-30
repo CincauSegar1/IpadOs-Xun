@@ -141,6 +141,14 @@ archives = [
   "build-boot-progress.py",
   "build-platform-power.py",
   "build-gop-legacy-display.py",
+  # The symbol-bearing RELEASE companion kernel that [kernel.prelink] extra_args pass to the
+  # prelinker as --fileset-reference. The native kernel is a stripped DEVELOPMENT link, so it
+  # cannot shape-match the kernel-function imports of the retained kexts: without this reference
+  # the pairing leaves tens of thousands of sites unbound. LTO stays on for the reference even
+  # though the native kernel links BUILD_LTO=0, because a non-LTO reference loses matches the
+  # original kexts need (corecrypto's startup call to kprintf among them).
+  # The script resolves --tree against the kernel step's cwd, which is the XNU tree itself.
+  "build-fileset-release-reference.py --tree . --lto",
 ]
 
 # Nothing in this block is transferable from the 17.7.11 line: it is keyed to the 24B156
@@ -173,6 +181,16 @@ slide = "-0x1000000"
 # Left empty deliberately. A wrong value here does not fail the build; it fails on hardware, in
 # AMFI, after the panel is already up - the least debuggable place a mistake can land.
 early_security_init = ""
+# The native kernel is a stripped DEVELOPMENT link, so it cannot shape-match the kernel-function
+# imports of the retained kexts on its own. The symbol-bearing RELEASE companion built by the
+# "build-fileset-release-reference.py" archive entry supplies those shapes, and --allow-missing
+# writes the candidate with the leftovers recorded in kernel.json instead of refusing to emit one.
+# What is left over is bounded; this is pairing coverage, not runtime qualification.
+extra_args = [
+  "--fileset-reference",
+  "build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf",
+  "--allow-missing",
+]
 roots = [
   "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
   "com.apple.driver.AppleARMPlatform",
