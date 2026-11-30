@@ -9,9 +9,10 @@
 # The arch, soc and os layers are NOT copied in. board.toml references them by prefix and the
 # framework resolves each into its own checkout, exactly as UniXNU-uke does.
 #
-# The soc: layer this board names in feeds.toml does not exist yet (the URL returns 404). The
-# two patches that layer would have carried were read from the reference SoC layer and both are
-# generic rather than SM7675-specific, so they live here instead: xun-pmgr-bringup is the
+# There is no soc: line. The published SM6225 layer does not exist (the URL returns 404), so
+# [board] soc_source points at socs/sm6225 in this repository, which carries a soc.toml and no
+# patches. The two patches a real layer would have carried were read from the reference SoC layer
+# and both are generic rather than SM7675-specific, so they live here instead: xun-pmgr-bringup is the
 # sheng-platform-power half, xun-clustered-mpidr is the native-smp-secondary half. When an
 # SM6225 layer is published, board.toml can move soc: back into patch_series and these two can
 # be dropped - they apply the same change.
@@ -37,11 +38,17 @@
 #                            Measured on muyu as a data abort inside IOKitInitializeTime; the
 #                            reasoning is the same here - a wait for a service that cannot exist
 #                            is not a boot step.
-#   darwin27-missing-syscalls
-#                            The 24B156 userland calls syscall numbers 556 and 557, which
-#                            xnu-12377 does not declare; `nosys` would kill the caller with
-#                            SIGSYS. Found with tools/ipados27/abi-census.py over the shipped
-#                            dyld shared cache. The patch body explains how.
+#   (darwin27-missing-syscalls, removed)
+#                            This patch stubbed slots 556 and 557 with NO_SYSCALL_STUB bodies
+#                            returning ENOTSUP, on the premise that xnu-12377 declares neither.
+#                            It does: syscalls.master carries
+#                                556 AUE_NULL ALL { int sys_coalition_policy_set(...) }
+#                                557 AUE_NULL ALL { int sys_coalition_policy_get(...) }
+#                            under CONFIG_COALITIONS, which config/MASTER enables by default, and
+#                            falls back to enosys(void) otherwise. The patch would have replaced
+#                            two real system calls with a stub and broken the coalitions that the
+#                            rest of the kernel uses. It was written against a source tree it did
+#                            not describe, so it is gone rather than corrected.
 #   xun-pmgr-bringup         build-platform-power.py links sheng_pmgr_run() into the kernel and
 #                            nothing called it, so the PMGR nub was present and unreachable: the
 #                            power/clock domains the userland asks for never appeared. Under
@@ -49,20 +56,23 @@
 #   xun-clustered-mpidr      The four Cortex-A73 cores report MPIDR 0x100..0x103. start.s turns
 #                            MPIDR into a CPU number with a 0xFF mask unless HAS_CLUSTER, which
 #                            would fold those four onto the A53 numbers. Uses the 0xFFFF mask.
-#   native-smp-type-clusters The second cluster only exists if MAX_CPU_CLUSTERS is 2 and
-#                            __ARM_AMP__ is set for BCM2837, and only then does the Edge scheduler
-#                            give the A73 and A53 cores a processor set each. The patch was carried
-#                            in package/xnu-patches/ and copied into the framework's patches/xnu/
-#                            by the CI step, which the schema 1 patch loop read. The board is
-#                            schema_version 2 now, that loop does not run, and an ordered series is
-#                            the only thing applied - so it is a line here, in its original order
-#                            after the MPIDR change it depends on.
+#   native-smp-type-clusters The second cluster needs MAX_CPU_CLUSTERS 2, which the arch layer's
+#                            bcm2837-machine-config.patch already sets, and __ARM_AMP__ - which is
+#                            what is left of this patch after it was rebased onto xnu-12377.121.6.
+#                            It lived in package/xnu-patches/ and was copied into the framework's
+#                            patches/xnu/ for the schema 1 patch loop; that loop does not run for a
+#                            schema_version 2 board, so it is a line here.
+#   zzz-boot-progress        The framework's own patch, carried here because one of its hunks only
+#                            applies after xun-pmgr-bringup.patch has introduced the sheng_pmgr_run()
+#                            call it wraps. The OS layer applies before this one, so it cannot stay
+#                            in the os series; the copy here is the same patch rebased onto that call
+#                            and sits last. See the file for the hunk.
 
 xun-console-clear.patch
 xun-source-storage-start.patch
 native-stack-shift.patch
 offline-no-iortc-wait.patch
-darwin27-missing-syscalls.patch
 xun-pmgr-bringup.patch
 xun-clustered-mpidr.patch
 native-smp-type-clusters.patch
+zzz-boot-progress.patch

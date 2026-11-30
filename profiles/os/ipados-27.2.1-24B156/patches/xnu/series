@@ -10,7 +10,6 @@
 # patches/xnu-12377/ and one line here, not as an edit to an existing patch - a
 # shared patch that quietly grows is how a series stops describing the OS it claims
 # to build.
-arch:../../../patches/xnu-12377/zzz-boot-progress.patch
 arch:../../../patches/xnu-12377/darwin26-syscalls.patch
 arch:../../../patches/xnu-12377/darwin26-kpi.patch
 arch:../../../patches/xnu-12377/darwin26-shared-region.patch
