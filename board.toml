@@ -148,7 +148,10 @@ archives = [
   # though the native kernel links BUILD_LTO=0, because a non-LTO reference loses matches the
   # original kexts need (corecrypto's startup call to kprintf among them).
   # The script resolves --tree against the kernel step's cwd, which is the XNU tree itself.
-  "build-fileset-release-reference.py --tree . --lto",
+  # scripts/build-xun-fileset-reference.py is ours, not UniXNU's: it checks the tree carries the
+  # native-pac-keys patch and then runs the upstream builder unchanged. The CI step copies it into
+  # the tree's scripts/ directory, which is where an archive entry is looked up.
+  "build-xun-fileset-reference.py --tree . --lto",
 ]
 
 # Nothing in this block is transferable from the 17.7.11 line: it is keyed to the 24B156
