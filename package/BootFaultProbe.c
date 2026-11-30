@@ -8,6 +8,14 @@
 #include <kdp/kdp_dyld.h>
 #include <string.h>
 #include <vm/vm_map.h>
+// boot_progress_exit_reason() walks the exiting process's map with current_map() and
+// vm_map_region_recurse_64(). Both are declared outside vm_map.h: current_map() in
+// vm_map_xnu.h (behind XNU_KERNEL_PRIVATE and, as a macro, MACH_KERNEL_PRIVATE - the kernel
+// build passes both) and the recurse call in vm_map_internal.h, which includes vm_map_xnu.h
+// itself and is what the kernel's own osfmk/vm/bsd_vm.c uses for this. Without them the file
+// compiled as implicit declarations and the -Werror build stopped on the int-to-vm_map_t
+// conversion.
+#include <vm/vm_map_internal.h>
 extern int proc_selfpid(void);
 extern void proc_selfname(char *, int);
 
