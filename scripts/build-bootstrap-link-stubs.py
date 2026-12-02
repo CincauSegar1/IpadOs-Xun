@@ -132,15 +132,14 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     SOURCE.write_text(C_SOURCE)
     obj = OUT / 'BootstrapLinkStubs.o'
-    # arm64e, not arm64: the kernel links as `arm64e.kernel` (the .kernel suffix is what -mkernel
-    # adds to the triple's architecture), so an arm64 object is rejected outright with
-    # "found architecture 'arm64', required architecture 'arm64e.kernel'" and every hook stays
-    # unresolved. -arch alone does not produce that: the triple has to be spelled out, with the
-    # environment suffix that makes clang emit the .kernel variant. This also matches the kernel's
-    # pointer authentication, which the real kits' definitions are compiled for.
-    triple = 'arm64e-apple-ios27.2-kernel'
+    # arm64e, not arm64: the kernel links as `arm64e.kernel`, so an arm64 object is rejected
+    # outright with "found architecture 'arm64', required architecture 'arm64e.kernel'" and every
+    # hook stays unresolved. -mkernel is what appends the .kernel suffix to whatever -arch names -
+    # makedefs/MakeInc.def spells the arch itself as `ARCH_FLAGS_ARM64 = -arch arm64e` - so naming
+    # arm64e is the whole change; putting "kernel" in the target triple instead is a clang error.
+    # This also matches the pointer authentication the kits' strong definitions are compiled for.
     subprocess.run([
-        'xcrun', '--sdk', 'iphoneos', 'clang', '-target', triple, '-mkernel',
+        'xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64e', '-mkernel',
         '-Os', '-Wall', '-Werror',
         '-c', str(SOURCE), '-o', str(obj),
     ], check=True)
