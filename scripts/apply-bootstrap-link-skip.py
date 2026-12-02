@@ -103,7 +103,10 @@ SCRIPT_NEW = (
     '# simply be skipped: the compile records and the kernel the driver keeps from this pass only\n'
     '# exist if the link succeeds. The real build (BOOTSTRAP=0) never sees this archive.\n'
     'if [ "$BOOTSTRAP" = 1 ] && [ -f "$ROOT/build/bootstrap-link-stubs/libBootstrapLinkStubs.a" ]; then\n'
-    '  EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=-Wl,-force_load,$ROOT/build/bootstrap-link-stubs/libBootstrapLinkStubs.a")\n'
+    '  # -lfirehose_kernel comes along because the same gate hides it: the archive is built\n'
+    '  # unconditionally above, but the -L that puts it on the link line is inside the\n'
+    '  # BOOTSTRAP=0 branch, leaving __firehose_* undefined. It is the real archive, not a stub.\n'
+    '  EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=-L$KERNEL_SDKROOT/usr/local/lib/kernel -lfirehose_kernel -Wl,-force_load,$ROOT/build/bootstrap-link-stubs/libBootstrapLinkStubs.a")\n'
     'fi\n'
 )
 
