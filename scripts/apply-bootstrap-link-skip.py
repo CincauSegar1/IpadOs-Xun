@@ -1,149 +1,157 @@
 #!/usr/bin/env python3
-"""Stop the XNU bootstrap pass at object compilation instead of at the link.
+"""Make the first XNU pass able to link.
 
-Why this exists
----------------
-`unixnu build kernel` runs a bootstrap pass first (`XNU_BOOTSTRAP=1`) and deliberately tolerates
-its failure, because that pass only has to leave compile records (`*.o.json`, `*.cpo.json`) and the
-Kernel.framework headers behind. It raises only if `startup.o.json` or `kern/clock.h` is missing.
+What the first pass is, and why it cannot link as shipped
+---------------------------------------------------------
+`unixnu build kernel` runs `build-xnu-4k-baseline.sh` once before anything is archived and calls it
+the bootstrap pass, because the archive builders read the compile records (`.o.json`, `.cpo.json`)
+and the generated headers that only a compile of the tree produces:
 
-That assumption holds for a bare XNU. It does not hold for this board:
+    unixnu/kernel.py
+    subprocess_env = {**env, 'XNU_BOOT_PROGRESS': '0', 'XNU_BOOTSTRAP': '1'}
+    run(['bash', script], cwd=ctx.tree, env=subprocess_env,
+        log_file=ctx.logs / 'kernel-bootstrap.log')
 
-    scripts/build-xnu-4k-baseline.sh
+A failure there is tolerated, but only if the record already exists:
+
+    except Error:
+        if not record.is_file() or not any((framework / directory / 'kern/clock.h').is_file()
+                                          for directory in ('Headers', 'PrivateHeaders')):
+            raise
+
+The pass cannot succeed on this board. Its link is fed by KERNEL_EXTRA_ARCHIVES, and every archive
+block in the build script is inside `if [ "$BOOTSTRAP" = 0 ]`:
+
     if [ "${XNU_SOURCE_CORECRYPTO14:-0}" = 1 ] && [ "$BOOTSTRAP" = 0 ]; then
-        ...every KERNEL_EXTRA_ARCHIVES entry...
+      CRYPTO_ARCHIVE=$ROOT/build/corecrypto-2023/libcorecrypto_kernel_noasm-namespaced.a
+      ...
+      EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=$KERNEL_EXTRA_ARCHIVES")
 
-The kernel built here turns on CONFIG_XNU_SOURCE_CORECRYPTO14, XNU_NATIVE_RAM_BLOCK and
-XNU_SHENG_PMGR, and those make the kernel *require* archives (corecrypto, RamBlock, PMGR) that are
-only linked when BOOTSTRAP=0. So the bootstrap link cannot succeed by construction, and it dies
-earlier than the design assumes - before iokit/Kernel/IOPlatformExpert.cpp has been compiled.
+while the kernel compiles against headers that declare the hooks those archives answer. So the link
+stops with every probe symbol undefined, the record is not written, and the driver raises - which is
+what CI showed for several runs.
 
-Without IOPlatformExpert.cpo.json, scripts/build-xun-source-storage.py stops with "Missing ...cpo.json"
-and the real pass then fails at the link. One cause, and the symptoms never point at the bootstrap
-pass.
+What this does instead of skipping the link
+-------------------------------------------
+The earlier version of this script removed the link prerequisite from `do_build_all` under
+BOOTSTRAP=1 so the objects still landed. That is not enough, and worse than not enough: the driver
+tolerates a bootstrap pass that produced the record and an unusable kernel, so every archive after
+it is built and then the real pass links - and fails - against a link line the driver never reaches
+a second time through its retry path.
 
-What this changes
------------------
-Two edits, both inside the XNU source tree:
+The link has to succeed, so it is given an archive to succeed against:
 
-1. `makedefs/MakeInc.kernel` - at component level the target that compiles every object and writes
-   the file list is `do_all`:
+1. `package/BootstrapLinkStubs.c` is compiled and archived as
+   `build/bootstrap-link-stubs/libBootstrapLinkStubs.a`. Every hook it defines is weak, the same
+   way the kits define theirs.
+2. `scripts/build-xnu-4k-baseline.sh` is patched to build that archive and to append it to
+   LD_KERNEL_ARCHIVES **only** when BOOTSTRAP=1.
 
-       iokit/conf/Makefile.template
-       $(COMPONENT).filelist: $(OBJS)
-       do_all: $(COMPONENT).filelist
-       do_build_all:: do_all
-
-   and `MakeInc.kernel` adds a second prerequisite to `do_build_all` that is the actual link. With
-   BOOTSTRAP=1 that prerequisite is dropped, so the pass compiles everything and links nothing.
-   Every .o.json and .cpo.json lands; the link - which could not have worked - is skipped rather
-   than failed.
-
-2. `scripts/build-xnu-4k-baseline.sh` - the condition has to be visible to make. The driver exports
-   XNU_BOOTSTRAP, the script copies it into BOOTSTRAP with `BOOTSTRAP=${XNU_BOOTSTRAP:-0}` and does
-   not export it, and its make command line does not pass it either, so without this edit the new
-   conditional would never be true. The patch adds `BOOTSTRAP="$BOOTSTRAP"` to the make command
-   line, the same way the script already hands over LD_KERNEL_ARCHIVES.
+The real build is untouched: after the first pass the archives exist, BOOTSTRAP is 0, the stub
+archive is not on the link line, and the strong definitions in the kits are what the kernel gets.
 
 Where the tree is, and why this runs itself twice
 --------------------------------------------------
-There is no XNU source at the UniXNU root: the drivers build against a checkout at
-`{tree}/.cache/xnu-work`, which `unixnu/patches.py` clones inside `unixnu build kernel` - after every
-CI step that could patch it has already run. So on a cold checkout the tree does not exist when this
-script is called, and nothing would patch `makedefs/MakeInc.kernel`.
+The build script exists at the UniXNU root, so it can be patched from CI. The XNU tree does not:
+`unixnu/patches.py` clones `.cache/xnu-work` inside `unixnu build kernel`, after every CI step has
+run. The build-script edit therefore also inserts a call to this script immediately after the clone,
+so the makefile is patched as soon as there is one to patch. That is idempotent.
 
-The fix is in the same edit: `scripts/build-xnu-4k-baseline.sh` is patched to call this script again,
-immediately *after* its `.cache/xnu-work` clone. That placement matters - a hook placed before the
-clone always found no tree and reported "XNU tree not created yet", which is what CI showed while
-the bootstrap pass kept linking. The build script then reaches the clone, finds the tree, and this
-script runs again from inside it and patches the makefile. Every step is idempotent.
-
-There is a second copy of that script, and it is the one that runs. `tree.assemble()`
-(`unixnu/tree.py`, `_copy_scripts`) copies `{unixnu}/scripts/` into
-`out/<device>/<os>/<device>/tree/scripts/`, and `unixnu build kernel` executes
-`{tree}/scripts/build-xnu-4k-baseline.sh` - not the checkout at the root. Patching only the root copy
-edited a file nobody ran, so the hook never even existed in the executed script. This script now
-patches every `out/**/tree/scripts/build-xnu-4k-baseline.sh` it can find as well, which is why CI
-runs `unixnu tree` before calling it: that assembles the copies so they can be patched. A later
-`tree.assemble()` re-copies only files whose content differs, and the root copy is patched too, so
-the two stay identical.
-
-Applied to the UniXNU checkout at build time, not carried here, because UniXNU is checked out fresh
-by CI and a file in this repository would not reach it.
+There are two copies of the build script, and the tree's is the one that runs.
+`tree.assemble()` (`unixnu/tree.py`, `_copy_scripts`) copies `{unixnu}/scripts/` into
+`out/<device>/<os>/<device>/tree/scripts/`, and `unixnu build kernel` executes that copy. An earlier
+version patched only the checkout at the root, so the executed script was never edited and the hook
+never existed. Both copies are patched here, which is why CI runs `unixnu tree` before calling this.
 
 When this can go away
 ---------------------
-When the framework makes `build_all` independent of `do_build_kernel` under XNU_BOOTSTRAP, or when
-the archive blocks stop depending on BOOTSTRAP. Until then this is a patch on someone else's tree,
-and it says so.
+When the build script stops gating the archives on BOOTSTRAP, or the driver stops needing a linked
+kernel to write its record. Until then this is a patch on someone else's tree, and it says so.
 """
 from pathlib import Path
+import subprocess
 import sys
 
-MAKE_MARKER = '# --- IpadOS-Xun: keep the bootstrap pass off the link ---'
+MAKE_MARKER = '# --- IpadOS-Xun: link the bootstrap pass against the stub archive ---'
 
-# BOOTSTRAP, not XNU_BOOTSTRAP: see the note above about how the script passes it on. filter()
-# treats an unset or empty value as a normal build, so only a literal 1 skips the link.
+# The bootstrap pass links now, so the makefile needs nothing beyond a marker explaining why it looks
+# untouched. The marker is what makes the edit recognisable and keeps reruns cheap.
 MAKE_OLD = """do_build_all:: do_build_kernel
 
 .PHONY: do_build_kernel
 """
 
-MAKE_NEW = """# --- IpadOS-Xun: keep the bootstrap pass off the link ---
-# Under BOOTSTRAP=1 the pass only has to produce compile records and file lists, and its link cannot
-# succeed: KERNEL_EXTRA_ARCHIVES is gated on BOOTSTRAP=0 while this board's defconfig makes the
-# corecrypto/RamBlock/PMGR archives mandatory. Dropping the prerequisite compiles every object
-# (including the .cpo.json the archive builders read) and skips the link instead of failing it.
-ifneq ($(filter 1,$(BOOTSTRAP)),)
-do_build_all:: do_build_kernel_skipped
-.PHONY: do_build_kernel_skipped
-do_build_kernel_skipped:
-\t@echo "kernel: bootstrap pass - objects compiled, link skipped (archives are not linked here)"
-else
-do_build_all:: do_build_kernel
-endif
-
+MAKE_NEW = MAKE_MARKER + """
+# Nothing to change here: the pass links, and what it links against is a -Wl,-force_load of
+# build/bootstrap-link-stubs/libBootstrapLinkStubs.a that build-xnu-4k-baseline.sh appends to
+# LD_KERNEL_ARCHIVES when BOOTSTRAP=1. See scripts/apply-bootstrap-link-skip.py.
 .PHONY: do_build_kernel
 """
 
-SCRIPT_MARKER = '# --- IpadOS-Xun: hand BOOTSTRAP to make ---'
-SCRIPT_OLD = '  CFLAGS_EXTRA="$EXTRA_CFLAGS" "${EXTRA_MAKE_ARGS[@]}"'
-SCRIPT_NEW = '  CFLAGS_EXTRA="$EXTRA_CFLAGS" "${EXTRA_MAKE_ARGS[@]}" BOOTSTRAP="$BOOTSTRAP"'
-# export, not a bare assignment, and this is the part that made the first three attempts fail.
-# The top-level make runs `build: build_all_bootstrap`, and makedefs/MakeInc.top expands that into
-# one sub-make per build configuration, invoked from TOP_LEVEL_EACH_BUILD_CONFIG_BOOTSTRAP_template
-# with an explicit list of variables - CURRENT_KERNEL_CONFIG, OBJROOT, TARGET and friends - that
-# does not include BOOTSTRAP, and without -e. A `BOOTSTRAP=1` on the command line therefore reaches
-# the top-level make and stops there; makedefs/MakeInc.kernel, which is read by the sub-make in the
-# objdir, always saw it unset and kept the do_build_kernel prerequisite. Only an exported variable
-# survives into that sub-make.
-BOOTSTRAP_ASSIGNMENT = 'BOOTSTRAP=${XNU_BOOTSTRAP:-0}'
-BOOTSTRAP_EXPORTED = 'export BOOTSTRAP'
+SCRIPT_MARKER = '# --- IpadOS-Xun: give the bootstrap pass an archive to link against ---'
 
-# The clone of .cache/xnu-work: once it exists, makedefs/MakeInc.kernel can be patched. `unixnu
-# build kernel` runs `unixnu/patches.py` first and that has already cloned the tree by the time this
-# script starts, so the clone block below usually does nothing; it is kept because the script also
-# runs standalone. Line 34 is the same in this script and in patches.py.
+# The archive blocks all live under one guard, so the stub archive is injected at its end - right
+# before the make line that consumes EXTRA_MAKE_ARGS.
+SCRIPT_OLD = """  KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES ${XNU_EXTRA_LD_ARCHIVES:-}"
+  EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=$KERNEL_EXTRA_ARCHIVES")
+  EXTRA_MAKE_ARGS+=("XNU_EXTERNAL_KERNEL_ARCHIVES=$KERNEL_ARCHIVE_DEPENDENCIES")
+fi
+"""
+
+SCRIPT_NEW = """  KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES ${XNU_EXTRA_LD_ARCHIVES:-}"
+  EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=$KERNEL_EXTRA_ARCHIVES")
+  EXTRA_MAKE_ARGS+=("XNU_EXTERNAL_KERNEL_ARCHIVES=$KERNEL_ARCHIVE_DEPENDENCIES")
+fi
+""" + SCRIPT_MARKER + """
+# The bootstrap pass links against stubs. Every archive above sits inside `if [ "$BOOTSTRAP" = 0 ]`,
+# but the kernel compiles against headers that declare the hooks those archives answer, so without
+# this its link has nothing to resolve them with. It cannot simply be skipped: the compile records
+# and the kernel the driver keeps from this pass only exist if it links.
+#
+# The force_load goes on its own make invocation rather than into EXTRA_MAKE_ARGS, because the block
+# above is the BOOTSTRAP=0 block: LD_KERNEL_ARCHIVES set there is never the one this pass uses.
+if [ "$BOOTSTRAP" = 1 ] && [ -f "$ROOT/build/bootstrap-link-stubs/libBootstrapLinkStubs.a" ]; then
+  CFLAGS_EXTRA="$EXTRA_CFLAGS" "${EXTRA_MAKE_ARGS[@]}" \\
+    ${XNU_HOST_MAKE_ARGS[@]+"${XNU_HOST_MAKE_ARGS[@]}"} \\
+    LD_KERNEL_ARCHIVES="-Wl,-force_load,$ROOT/build/bootstrap-link-stubs/libBootstrapLinkStubs.a" \\
+    BOOTSTRAP="$BOOTSTRAP" OBJROOT="$ROOT/build/xnu/ios-obj" SYMROOT="$ROOT/build/xnu/ios-sym" DSTROOT="$ROOT/build/xnu/ios-dst"
+fi
+"""
+
+BUILD_MARKER = '# --- IpadOS-Xun: build the bootstrap stub archive ---'
+
+# Building the archive next to the trees it stubs keeps it out of every other step: the archive
+# builders run after this pass, and none of them look for it.
+BUILD_OLD = 'cd "$ROOT"\n'
+BUILD_NEW = 'cd "$ROOT"\n' + BUILD_MARKER + """
+# package/BootstrapLinkStubs.c holds the weak hooks the bootstrap pass needs; see the note on the
+# LD_KERNEL_ARCHIVES block below. Compiled here rather than in the device repository because it has
+# to exist before the first make, which is the first thing this script does with the tree.
+python3 scripts/build-bootstrap-link-stubs.py
+"""
+
+BOOTSTRAP_ASSIGNMENT = 'BOOTSTRAP=${XNU_BOOTSTRAP:-0}'
+
 # The clone block ends with `fi` on its own line, and the hook has to sit *after* it: the clone is
 # what creates .cache/xnu-work, so a hook placed before it always reports "XNU tree not created yet".
-CLONE_BLOCK = 'if [ ! -d .cache/xnu-work/.git ]; then\n  git clone --shared refer/xnu .cache/xnu-work\nfi\n'
+CLONE_BLOCK = ('if [ ! -d .cache/xnu-work/.git ]; then\n'
+               '  git clone --shared refer/xnu .cache/xnu-work\n'
+               'fi\n')
 HOOK_MARKER = '# --- IpadOS-Xun: patch the XNU tree now that it exists ---'
+
 HOOK_NEW = (
     CLONE_BLOCK +
     HOOK_MARKER + '\n'
-    '# Patches makedefs/MakeInc.kernel so the bootstrap pass compiles every object and skips the link\n'
-    '# it cannot make, and hands BOOTSTRAP to make. Idempotent; a no-op once both edits are in place.\n'
-    '# The echo is not decoration: this runs inside `unixnu build kernel`, whose stdout goes to a log\n'
-    '# file that is only tailed on failure, so otherwise there is no way to tell a skipped hook from\n'
-    '# one that ran. stderr because the driver keeps the build log to itself and only replays the\n'
-    '# last thirty lines of a failed sub-build on stderr; anything on stdout is lost when the hook\n'
-    '# sits at the top of a log that goes on to print hundreds of symbols.\n'
-    '# The script runs under set -u and BOOTSTRAP is assigned further down, so both names here\n'
-    '# take a default rather than an expansion.\n'
+    '# Patches makedefs/MakeInc.kernel (a marker, since the pass links now) and leaves the record of\n'
+    '# having done so. Idempotent.\n'
+    '# The echo goes to stderr: this runs inside `unixnu build kernel`, whose stdout is a log file\n'
+    '# only the last thirty lines of which are replayed, so a stdout note here is never seen.\n'
+    '# The script runs under set -u and BOOTSTRAP is assigned further down, so both names take a\n'
+    '# default rather than an expansion.\n'
     'echo "build-xnu-4k-baseline: hook ran; XNU_BOOTSTRAP=${XNU_BOOTSTRAP:-unset} '
     'IPADOS_XUN_BOOTSTRAP_FIX=${IPADOS_XUN_BOOTSTRAP_FIX:-unset}" >&2\n'
     'if [ -n "${IPADOS_XUN_BOOTSTRAP_FIX:-}" ]; then\n'
-    '  python3 "$IPADOS_XUN_BOOTSTRAP_FIX" "$ROOT" || exit 1\n'
+    '  python3 "$IPADOS_XUN_BOOTSTRAP_FIX" "$ROOT" >&2 || exit 1\n'
     'fi\n'
     ''
 )
@@ -160,8 +168,6 @@ def find_xnu_tree(start):
     for candidate in (start, start / '.cache/xnu-work'):
         if (candidate / 'makedefs/MakeInc.kernel').is_file():
             return candidate
-    # out/xun/tree and out/feeds/xnu-* are the other places a prepared tree can sit, depending on
-    # which stage last touched it.
     for pattern in ('out/*/tree', 'out/feeds/xnu-*'):
         for candidate in sorted(start.glob(pattern)):
             if (candidate / 'makedefs/MakeInc.kernel').is_file():
@@ -191,37 +197,53 @@ def patch_build_script(tree):
         print(f'apply-bootstrap-link-skip: no {path}', file=sys.stderr)
         raise SystemExit(1)
     text = path.read_text()
-    if SCRIPT_MARKER in text:
-        print(f'apply-bootstrap-link-skip: {path} already carries the change')
-        return 0
-    if SCRIPT_OLD not in text:
-        print(f'apply-bootstrap-link-skip: expected make invocation missing from {path}. UniXNU '
-              f'changed how it calls make; re-read this script before trusting the build.',
-              file=sys.stderr)
-        raise SystemExit(1)
-    if BOOTSTRAP_ASSIGNMENT not in text:
-        print(f'apply-bootstrap-link-skip: no {BOOTSTRAP_ASSIGNMENT!r} in {path}; the conditional '
-              f'would never be true.', file=sys.stderr)
-        raise SystemExit(1)
-    text = text.replace(SCRIPT_OLD, SCRIPT_NEW, 1)
-    if BOOTSTRAP_EXPORTED not in text:
-        text = text.replace(BOOTSTRAP_ASSIGNMENT,
-                            f'{BOOTSTRAP_ASSIGNMENT}\n# Needed by the per-configuration sub-make that reads makedefs/MakeInc.kernel.\n'
-                            f'{BOOTSTRAP_EXPORTED}', 1)
-    # The note goes above the assignment, not above the make line: that line runs across several
-    # backslash continuations, so a "#" after its arguments would comment out the rest of it, and
-    # nothing may be prepended to the file because line 1 is the shebang.
-    text = text.replace(BOOTSTRAP_ASSIGNMENT,
-                        f'{SCRIPT_MARKER}\n{BOOTSTRAP_ASSIGNMENT}', 1)
+    if SCRIPT_MARKER not in text:
+        if SCRIPT_OLD not in text:
+            print(f'apply-bootstrap-link-skip: the LD_KERNEL_ARCHIVES block is not in {path} as '
+                  f'expected. UniXNU changed how it links the archives; re-read this script before '
+                  f'trusting the build.', file=sys.stderr)
+            raise SystemExit(1)
+        text = text.replace(SCRIPT_OLD, SCRIPT_NEW, 1)
+        if BOOTSTRAP_ASSIGNMENT not in text:
+            print(f'apply-bootstrap-link-skip: no {BOOTSTRAP_ASSIGNMENT!r} in {path}; the '
+                  f'conditional would never be true.', file=sys.stderr)
+            raise SystemExit(1)
+    if BUILD_MARKER not in text:
+        if BUILD_OLD not in text:
+            print(f'apply-bootstrap-link-skip: no {BUILD_OLD!r} in {path}; cannot hook the stub '
+                  f'archive build.', file=sys.stderr)
+            raise SystemExit(1)
+        text = text.replace(BUILD_OLD, BUILD_NEW, 1)
     if HOOK_MARKER not in text:
         if CLONE_BLOCK not in text:
-            print(f'apply-bootstrap-link-skip: no clone block {CLONE_BLOCK!r} in {path}; cannot hook '
-                  f'it.', file=sys.stderr)
+            print(f'apply-bootstrap-link-skip: no clone block {CLONE_BLOCK!r} in {path}; cannot '
+                  f'hook it.', file=sys.stderr)
             raise SystemExit(1)
         text = text.replace(CLONE_BLOCK, HOOK_NEW, 1)
+    if path.read_text() == text:
+        print(f'apply-bootstrap-link-skip: {path} already carries the change')
+        return 0
     path.write_text(text)
     print(f'apply-bootstrap-link-skip: patched {path}')
     return 1
+
+
+def build_stubs(uni):
+    """Compile and archive package/BootstrapLinkStubs.c into the tree the script will link from."""
+    script = uni / 'scripts/build-bootstrap-link-stubs.py'
+    if not script.is_file():
+        print(f'apply-bootstrap-link-skip: no {script}; the bootstrapped tree needs it before its '
+              f'first make. Copy it in from the device repository.', file=sys.stderr)
+        return 0
+    for tree in (uni, *(path.parent.parent for path in
+                        sorted((uni / 'out').glob('**/tree/scripts/build-xnu-4k-baseline.sh')))):
+        try:
+            subprocess.run([sys.executable, str(script)], cwd=tree, check=True)
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f'apply-bootstrap-link-skip: {script} failed in {tree}: {error}', file=sys.stderr)
+            raise SystemExit(1)
+        return 1
+    return 0
 
 
 def main(argv):
@@ -229,7 +251,10 @@ def main(argv):
 
     # The build script is at the UniXNU root and always exists; the XNU tree may not yet.
     uni = root.resolve()
-    if not (uni / 'scripts/build-xnu-4k-baseline.sh').is_file():
+    if (uni / 'scripts/build-xnu-4k-baseline.sh').is_file():
+        # Running from inside the assembled tree: $ROOT is {tree}, not the UniXNU checkout.
+        tree_roots = [uni]
+    else:
         candidate = uni / 'UniXNU'
         if (candidate / 'scripts/build-xnu-4k-baseline.sh').is_file():
             uni = candidate
@@ -237,34 +262,31 @@ def main(argv):
             print(f'apply-bootstrap-link-skip: no scripts/build-xnu-4k-baseline.sh under '
                   f'{root.resolve()}; is this the UniXNU tree?', file=sys.stderr)
             return 2
+        # tree.assemble() *copies* scripts/ into the assembled tree (unixnu/tree.py, _copy_scripts),
+        # and that copy is what `unixnu build kernel` executes, so it is patched too.
+        tree_roots = [uni, *(path.parent.parent for path in
+                             sorted((uni / 'out').glob('**/tree/scripts/build-xnu-4k-baseline.sh')))]
 
-    changed = patch_build_script(uni)
+    changed = 0
+    for tree in dict.fromkeys(tree_roots):
+        changed += patch_build_script(tree)
 
-    # tree.assemble() *copies* scripts/ into the assembled tree (unixnu/tree.py, _copy_scripts), and
-    # that copy is what `unixnu build kernel` actually runs. Patching only the checkout at
-    # {unixnu}/scripts/build-xnu-4k-baseline.sh therefore edits a file nobody executes whenever the
-    # tree has already been assembled - the hook then never fires and the bootstrap pass still links.
-    # Both copies are patched here; the tree one only when it exists.
-    # {unixnu}/out/<device>/<os>/<device>/tree, so the copies are two to four levels down.
-    tree_roots = [uni]
-    for script in sorted((uni / 'out').glob('**/tree/scripts/build-xnu-4k-baseline.sh')):
-        changed += patch_build_script(script.parent.parent)
-        tree_roots.append(script.parent.parent)
+    stubs = build_stubs(tree_roots[0])
 
     trees = [tree for tree in map(find_xnu_tree, tree_roots) if tree]
     if not trees:
-        # Expected on a cold checkout: the clone does not exist yet, and the build script now calls
-        # this script again right after making it.
+        # Expected on a cold checkout: the clone does not exist yet, and the build script calls this
+        # script again right after making it.
         print('apply-bootstrap-link-skip: XNU tree not created yet; the build script will call '
               'this script again once it is (see the hook above the .cache/xnu-work clone)')
     else:
         for tree in dict.fromkeys(trees):
             changed += patch_makefile(tree)
 
-    if not changed:
+    if not changed and not stubs:
         print('apply-bootstrap-link-skip: nothing to do')
     return 0
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv))
+    raise SystemExit(main(sys.argv))

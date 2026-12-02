@@ -243,13 +243,19 @@ jobs:
           # and fail with every KERNEL_EXTRA_ARCHIVES symbol unresolved. Running `unixnu tree` first
           # makes the copy exist, so apply-bootstrap-link-skip.py patches it too.
           python3 unixnu tree -D ../IpadOS-Xun
-          # unixnu build kernel runs a bootstrap pass first (XNU_BOOTSTRAP=1) and only needs the
-          # compile records from it, but on this board that pass cannot link: KERNEL_EXTRA_ARCHIVES
-          # is gated on BOOTSTRAP=0 while the defconfig makes the corecrypto/RamBlock/PMGR archives
-          # mandatory. Skip the link there so every object - including the IOPlatformExpert.cpo.json
-          # that scripts/build-xun-source-storage.py reads - is compiled. See the script for the
-          # whole chain.
+          # unixnu build kernel runs a bootstrap pass first (XNU_BOOTSTRAP=1) and keeps only the
+          # compile records from it, but that pass cannot link as shipped: every archive block in
+          # the build script is gated on BOOTSTRAP=0 while the kernel still references the hooks they
+          # answer. It links against package/BootstrapLinkStubs.c instead - see the script, which
+          # explains the whole chain and why skipping the link does not work.
           python3 ../IpadOS-Xun/scripts/apply-bootstrap-link-skip.py .
+          # The pass links against build/bootstrap-link-stubs/libBootstrapLinkStubs.a, which the
+          # build script builds on every run from package/BootstrapLinkStubs.c (a symlink into this
+          # repository) through scripts/build-bootstrap-link-stubs.py. If the copy is missing the
+          # build script says so and the pass links without it, so check now rather than at the end.
+          grep -q 'build the bootstrap stub archive' \
+            out/xun/ipados-27.2.1-24B156/xun/tree/scripts/build-xnu-4k-baseline.sh \
+            || { echo 'the tree build script does not build the bootstrap stub archive'; exit 1; }
           # [kernel] archives builds the RELEASE reference with scripts/build-xun-fileset-reference.py,
           # a guard of ours that has to sit next to UniXNU's own build-fileset-release-reference.py:
           # it checks that .cache/xnu-work really carries the native-pac-keys patch before spending
