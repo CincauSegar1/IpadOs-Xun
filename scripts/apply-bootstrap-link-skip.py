@@ -89,33 +89,23 @@ MAKE_NEW = MAKE_MARKER + """
 
 SCRIPT_MARKER = '# --- IpadOS-Xun: give the bootstrap pass an archive to link against ---'
 
-# The archive blocks all live under one guard, so the stub archive is injected at its end - right
-# before the make line that consumes EXTRA_MAKE_ARGS.
-SCRIPT_OLD = """  KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES ${XNU_EXTRA_LD_ARCHIVES:-}"
-  EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=$KERNEL_EXTRA_ARCHIVES")
-  EXTRA_MAKE_ARGS+=("XNU_EXTERNAL_KERNEL_ARCHIVES=$KERNEL_ARCHIVE_DEPENDENCIES")
-fi
-"""
+# The line that builds EXTRA_CFLAGS sits immediately above the one make invocation for the kernel.
+# The stub archive is appended to EXTRA_MAKE_ARGS between them: by then every other argument is in
+# place, and the append cannot run early enough to be overwritten.
+SCRIPT_OLD = 'EXTRA_CFLAGS="$EXTRA_CFLAGS -DXNU_BOOT_PROGRESS=$BOOT_PROGRESS"\n'
 
-SCRIPT_NEW = """  KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES ${XNU_EXTRA_LD_ARCHIVES:-}"
-  EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=$KERNEL_EXTRA_ARCHIVES")
-  EXTRA_MAKE_ARGS+=("XNU_EXTERNAL_KERNEL_ARCHIVES=$KERNEL_ARCHIVE_DEPENDENCIES")
-fi
-""" + SCRIPT_MARKER + """
-# The bootstrap pass links against stubs. Every archive above sits inside `if [ "$BOOTSTRAP" = 0 ]`,
-# but the kernel compiles against headers that declare the hooks those archives answer, so without
-# this its link has nothing to resolve them with. It cannot simply be skipped: the compile records
-# and the kernel the driver keeps from this pass only exist if it links.
-#
-# The force_load goes on its own make invocation rather than into EXTRA_MAKE_ARGS, because the block
-# above is the BOOTSTRAP=0 block: LD_KERNEL_ARCHIVES set there is never the one this pass uses.
-if [ "$BOOTSTRAP" = 1 ] && [ -f "$ROOT/build/bootstrap-link-stubs/libBootstrapLinkStubs.a" ]; then
-  CFLAGS_EXTRA="$EXTRA_CFLAGS" "${EXTRA_MAKE_ARGS[@]}" \\
-    ${XNU_HOST_MAKE_ARGS[@]+"${XNU_HOST_MAKE_ARGS[@]}"} \\
-    LD_KERNEL_ARCHIVES="-Wl,-force_load,$ROOT/build/bootstrap-link-stubs/libBootstrapLinkStubs.a" \\
-    BOOTSTRAP="$BOOTSTRAP" OBJROOT="$ROOT/build/xnu/ios-obj" SYMROOT="$ROOT/build/xnu/ios-sym" DSTROOT="$ROOT/build/xnu/ios-dst"
-fi
-"""
+SCRIPT_NEW = (
+    'EXTRA_CFLAGS="$EXTRA_CFLAGS -DXNU_BOOT_PROGRESS=$BOOT_PROGRESS"\n'
+    + SCRIPT_MARKER + '\n'
+    '# The bootstrap pass links against stubs. Every archive block above sits inside\n'
+    '# `if [ "$BOOTSTRAP" = 0 ]`, but the kernel compiles against headers that declare the hooks\n'
+    '# those archives answer, so without this its link has nothing to resolve them with. It cannot\n'
+    '# simply be skipped: the compile records and the kernel the driver keeps from this pass only\n'
+    '# exist if the link succeeds. The real build (BOOTSTRAP=0) never sees this archive.\n'
+    'if [ "$BOOTSTRAP" = 1 ] && [ -f "$ROOT/build/bootstrap-link-stubs/libBootstrapLinkStubs.a" ]; then\n'
+    '  EXTRA_MAKE_ARGS+=("LD_KERNEL_ARCHIVES=-Wl,-force_load,$ROOT/build/bootstrap-link-stubs/libBootstrapLinkStubs.a")\n'
+    'fi\n'
+)
 
 BUILD_MARKER = '# --- IpadOS-Xun: build the bootstrap stub archive ---'
 
@@ -198,9 +188,9 @@ def patch_build_script(tree):
     text = path.read_text()
     if SCRIPT_MARKER not in text:
         if SCRIPT_OLD not in text:
-            print(f'apply-bootstrap-link-skip: the LD_KERNEL_ARCHIVES block is not in {path} as '
-                  f'expected. UniXNU changed how it links the archives; re-read this script before '
-                  f'trusting the build.', file=sys.stderr)
+            print(f'apply-bootstrap-link-skip: the EXTRA_CFLAGS line above the kernel make is not in '
+                  f'{path} as expected. UniXNU changed how it invokes make; re-read this script '
+                  f'before trusting the build.', file=sys.stderr)
             raise SystemExit(1)
         text = text.replace(SCRIPT_OLD, SCRIPT_NEW, 1)
         if BOOTSTRAP_ASSIGNMENT not in text:
