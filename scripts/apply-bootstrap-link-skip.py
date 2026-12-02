@@ -69,7 +69,6 @@ When the build script stops gating the archives on BOOTSTRAP, or the driver stop
 kernel to write its record. Until then this is a patch on someone else's tree, and it says so.
 """
 from pathlib import Path
-import subprocess
 import sys
 
 MAKE_MARKER = '# --- IpadOS-Xun: link the bootstrap pass against the stub archive ---'
@@ -229,21 +228,32 @@ def patch_build_script(tree):
 
 
 def build_stubs(uni):
-    """Compile and archive package/BootstrapLinkStubs.c into the tree the script will link from."""
-    script = uni / 'scripts/build-bootstrap-link-stubs.py'
-    if not script.is_file():
-        print(f'apply-bootstrap-link-skip: no {script}; the bootstrapped tree needs it before its '
-              f'first make. Copy it in from the device repository.', file=sys.stderr)
-        return 0
+    """Copy package/BootstrapLinkStubs.c and its builder into the tree the script will link from.
+
+    The device repository is not where the build script looks: it runs
+    `python3 scripts/build-bootstrap-link-stubs.py` from the assembled tree, so the builder has to be
+    in {tree}/scripts/ and the source in {tree}/package/. package/ is a symlink to the device
+    repository, so the .c is already reachable; scripts/ is a copy, so the builder has to be placed.
+    """
+    here = Path(__file__).resolve().parent
+    source = here / 'build-bootstrap-link-stubs.py'
+    if not source.is_file():
+        print(f'apply-bootstrap-link-skip: {source} is missing; the bootstrapped tree needs it '
+              f'before its first make.', file=sys.stderr)
+        raise SystemExit(1)
+    placed = 0
     for tree in (uni, *(path.parent.parent for path in
                         sorted((uni / 'out').glob('**/tree/scripts/build-xnu-4k-baseline.sh')))):
-        try:
-            subprocess.run([sys.executable, str(script)], cwd=tree, check=True)
-        except (OSError, subprocess.CalledProcessError) as error:
-            print(f'apply-bootstrap-link-skip: {script} failed in {tree}: {error}', file=sys.stderr)
-            raise SystemExit(1)
-        return 1
-    return 0
+        scripts = tree / 'scripts'
+        if not scripts.is_dir():
+            continue
+        target = scripts / 'build-bootstrap-link-stubs.py'
+        if target.is_file() and target.read_bytes() == source.read_bytes():
+            continue
+        target.write_bytes(source.read_bytes())
+        print(f'apply-bootstrap-link-skip: placed {target}')
+        placed += 1
+    return placed
 
 
 def main(argv):
@@ -251,10 +261,7 @@ def main(argv):
 
     # The build script is at the UniXNU root and always exists; the XNU tree may not yet.
     uni = root.resolve()
-    if (uni / 'scripts/build-xnu-4k-baseline.sh').is_file():
-        # Running from inside the assembled tree: $ROOT is {tree}, not the UniXNU checkout.
-        tree_roots = [uni]
-    else:
+    if not (uni / 'scripts/build-xnu-4k-baseline.sh').is_file():
         candidate = uni / 'UniXNU'
         if (candidate / 'scripts/build-xnu-4k-baseline.sh').is_file():
             uni = candidate
@@ -262,10 +269,12 @@ def main(argv):
             print(f'apply-bootstrap-link-skip: no scripts/build-xnu-4k-baseline.sh under '
                   f'{root.resolve()}; is this the UniXNU tree?', file=sys.stderr)
             return 2
-        # tree.assemble() *copies* scripts/ into the assembled tree (unixnu/tree.py, _copy_scripts),
-        # and that copy is what `unixnu build kernel` executes, so it is patched too.
-        tree_roots = [uni, *(path.parent.parent for path in
-                             sorted((uni / 'out').glob('**/tree/scripts/build-xnu-4k-baseline.sh')))]
+    # The checkout and every assembled tree. tree.assemble() *copies* scripts/ into
+    # out/<device>/<os>/<device>/tree/scripts/ (unixnu/tree.py, _copy_scripts), and that copy is the
+    # one `unixnu build kernel` executes - so it is patched too. Both are always visited: running
+    # with a path that happens to hold a scripts/ directory does not mean it holds every tree.
+    tree_roots = [uni, *(path.parent.parent for path in
+                         sorted((uni / 'out').glob('**/tree/scripts/build-xnu-4k-baseline.sh')))]
 
     changed = 0
     for tree in dict.fromkeys(tree_roots):
