@@ -227,13 +227,11 @@ def patch_build_script(tree):
     return 1
 
 
-def build_stubs(uni):
-    """Copy package/BootstrapLinkStubs.c and its builder into the tree the script will link from.
+def place_stub_builder(uni):
+    """Copy the stub builder into every scripts/ directory the build script will run from.
 
-    The device repository is not where the build script looks: it runs
-    `python3 scripts/build-bootstrap-link-stubs.py` from the assembled tree, so the builder has to be
-    in {tree}/scripts/ and the source in {tree}/package/. package/ is a symlink to the device
-    repository, so the .c is already reachable; scripts/ is a copy, so the builder has to be placed.
+    The source text travels inside the builder itself (see its docstring), so nothing else has to be
+    placed: `{tree}/package/` is a symlink to the UniXNU package module, not to this repository.
     """
     here = Path(__file__).resolve().parent
     source = here / 'build-bootstrap-link-stubs.py'
@@ -280,7 +278,7 @@ def main(argv):
     for tree in dict.fromkeys(tree_roots):
         changed += patch_build_script(tree)
 
-    stubs = build_stubs(tree_roots[0])
+    stubs = place_stub_builder(tree_roots[0])
 
     trees = [tree for tree in map(find_xnu_tree, tree_roots) if tree]
     if not trees:

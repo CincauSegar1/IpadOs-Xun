@@ -250,9 +250,9 @@ jobs:
           # explains the whole chain and why skipping the link does not work.
           python3 ../IpadOS-Xun/scripts/apply-bootstrap-link-skip.py .
           # The pass links against build/bootstrap-link-stubs/libBootstrapLinkStubs.a, which the
-          # build script builds on every run from package/BootstrapLinkStubs.c (a symlink into this
-          # repository) through scripts/build-bootstrap-link-stubs.py. If the copy is missing the
-          # build script says so and the pass links without it, so check now rather than at the end.
+          # build script builds on every run through scripts/build-bootstrap-link-stubs.py (placed in
+          # the tree's scripts/ by the step above; the C text travels inside it, because
+          # {tree}/package/ is a symlink to the UniXNU package module, not to this repository).
           grep -q 'build the bootstrap stub archive' \
             out/xun/ipados-27.2.1-24B156/xun/tree/scripts/build-xnu-4k-baseline.sh \
             || { echo 'the tree build script does not build the bootstrap stub archive'; exit 1; }
