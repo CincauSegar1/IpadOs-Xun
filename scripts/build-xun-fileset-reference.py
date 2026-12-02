@@ -30,6 +30,41 @@ REQUIRED = (
     ('osfmk/arm64/pac_asm.h', 'HAS_NATIVE_PAC'),
 )
 
+# The upstream script copies `mach.release.bcm2837.unstripped` out of the object directory, but the
+# linker writes `mach.release.bcm2837.unstripped.noctf`; the name without the suffix only appears
+# after makedefs/MakeInc.kernel merges the CTF back in (KERNEL_FILE_NAME.unstripped: KERNEL_FILE_NAME
+# .ctf KERNEL_FILE_NAME.unstripped.noctf). This board builds without ctfmerge, so the plain name is
+# never created and the copy raises FileNotFoundError after a link that actually succeeded:
+#
+#     FileNotFoundError: ... /RELEASE_ARM64_BCM2837/mach.release.bcm2837.unstripped
+#
+# Fall back to the file the linker did write. The prelink step reads the layout of this kernel, and
+# CTF changes section contents, not the segment geometry it is read for.
+UNSTRIPPED_OLD = """    built = output / f'{mode}-obj/RELEASE_ARM64_BCM2837/mach.release.bcm2837.unstripped'
+"""
+
+UNSTRIPPED_NEW = """    built = output / f'{mode}-obj/RELEASE_ARM64_BCM2837/mach.release.bcm2837.unstripped'
+    if not built.is_file():
+        # IpadOS-Xun: this board links without ctfmerge, so only the .noctf form exists.
+        built = built.with_name(built.name + '.noctf')
+"""
+
+
+def patch_unstripped_copy(path):
+    """Teach the upstream script that the linked kernel may only exist as .unstripped.noctf.
+
+    Idempotent: a file that already carries the fallback is left alone.
+    """
+    text = path.read_text()
+    if UNSTRIPPED_NEW in text:
+        return
+    if UNSTRIPPED_OLD not in text:
+        raise SystemExit(
+            f'{path} no longer copies mach.release.bcm2837.unstripped the way this guard expects;\n'
+            're-read scripts/build-xun-fileset-reference.py before trusting the reference build.')
+    path.write_text(text.replace(UNSTRIPPED_OLD, UNSTRIPPED_NEW, 1))
+    print(f'build-xun-fileset-reference: .noctf fallback patched in {path}')
+
 
 def main():
     args = sys.argv[1:]
@@ -63,6 +98,7 @@ def main():
     upstream = tree / 'scripts/build-fileset-release-reference.py'
     if not upstream.is_file():
         raise SystemExit(f'{upstream} is missing; the UniXNU checkout is incomplete')
+    patch_unstripped_copy(upstream)
     return subprocess.run([sys.executable, str(upstream), *args], cwd=tree).returncode
 
 
